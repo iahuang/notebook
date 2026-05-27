@@ -145,3 +145,66 @@ Typical values put $\lambda$ close to 1.
 # PPO
 
 A fundamental issue with REINFORCE is the extremely poor data efficiency. For the cost of $N$ rollouts, you get a single gradient step with barely nonzero learning rate $\alpha$. The reason we cannot apply multiple gradient steps is that after the first gradient step, the distribution implied by the rollouts no longer follows the policy from which they were generated.
+
+This first problem is partially addressable by importance sampling. Particularly,
+
+$$\mathbf{E}_{x\sim q}[f(x)]=\mathbf{E}_{x\sim p}\left[\frac{q(x)}{p(x)}f(x)\right].$$
+
+In the context of policy gradient, this gives us
+
+$$\mathcal{L}(\theta)=\mathbb{E}_{(s,a)\sim \pi_{\theta_\text{old}}}\left[\frac{\pi_\theta(a\mid s)}{\pi_{\theta_\text{old}}(a\mid s)} A^{\pi_{\theta_\text{old}}}(s,a)\right].$$
+
+The ratio is per-action, not per-trajectory. A strict trajectory-level importance sampling would multiply ratios across every timestep, which has explosive variance. The per-step form is technically biased (it ignores how the policy shift affects the distribution over *future* states), but the bias is small when the two policies are close, which is the regime PPO is going to enforce.
+
+Notationally, let us define $r_\theta=\frac{\pi_\theta(a\mid s)}{\pi_{\theta_\text{old}}(a\mid s)}$. One problem with using $\mathcal{L}$ as formulated above is that the ratio $r_t(\theta)$ can explode if the old policy assigns a very small probability that gets weighted much higher in the new policy.
+
+TRPO, PPO's immediate ancestor, fixed this with a hard constraint on the KL divergence between the two policies.
+
+$$\max_\theta\; \mathbb{E}_t[r_t(\theta) A_t] \quad \text{s.t.} \quad \mathbb{E}_t[\mathrm{KL}(\pi_{\theta_{\text{old}}}(\cdot \mid s_t)\,\|\,\pi_\theta(\cdot \mid s_t))] \leq \delta.$$
+
+This works but requires solving a constrained optimization with conjugate gradients plus a line search to enforce the constraint. Complex and slow.
+
+## Formulation
+
+PPO replaces the KL constraint with a simpler heuristic just clip $r_t$ so it can't drift too far from 1. The PPO-Clip objective is
+
+$$\mathcal{L}^{CLIP}(\theta) = \mathbb{E}_t\!\left[\min\!\Bigl(r_t(\theta) A_t,\;\; \mathrm{clip}(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon)\, A_t\Bigr)\right],$$
+
+with typical $\epsilon = 0.2$.
+
+The $\min$ over (unclipped, clipped) is the conceptually loaded part because it's deliberately asymmetric, and the asymmetry is the whole trick. Walk through the four cases:
+
+- **$A_t > 0$ and $r_t > 1 + \epsilon$** (advantageous action that you've already made much more likely): the clipped term $(1+\epsilon) A_t$ is smaller than the unclipped $r_t A_t$, so the min picks the clipped term. That term is constant in $\theta$, so its gradient is zero. PPO says: you've moved enough in the correct direction; stop.
+- **$A_t < 0$ and $r_t < 1 - \epsilon$** (bad action that you've already made much less likely): same story, clipped term wins, gradient zeroed. Stop.
+- **$A_t > 0$ and $r_t < 1 - \epsilon$** (advantageous action that you've somehow made *less* likely): the unclipped $r_t A_t$ is the smaller term, the min picks it, gradient flows normally to push $r_t$ back up. Correction allowed.
+- **$A_t < 0$ and $r_t > 1 + \epsilon$** (bad action that you've made *more* likely): same, unclipped wins, gradient flows to push $r_t$ back down. Correction allowed.
+
+So the clip caps updates that have already moved the policy in the direction the advantage recommends, but allows updates that pull a drifted policy back. The intuition is conservative: trust the advantage to tell you the direction, but don't trust it to tell you how far to go, because the advantage was estimated under the old policy and gets less accurate as you move.
+
+The full PPO loss is exactly the actor-critic structure you already have, with $\mathcal{L}^{CLIP}$ replacing the $A \log \pi$ term:
+
+$$\mathcal{L}^{PPO}(\theta, \phi) = -L^{CLIP}(\theta) + c_v L^{VF}(\phi) - c_H H[\pi_\theta],$$
+
+with $c_v \approx 0.5$, $c_H \approx 0.01$, $\epsilon \approx 0.2$. The value loss and entropy bonus are unchanged. Sometimes the value loss is itself clipped to prevent large $V_\phi$ updates, but that's a refinement.
+
+The training loop:
+
+1. Collect a batch of trajectories under $\pi_{\theta_{\text{old}}}$.
+2. Compute advantages with GAE (this is essentially mandatory for PPO — vanilla Monte Carlo advantages have too much variance to support multiple gradient steps).
+3. Cache the log-probabilities $\log \pi_{\theta_{\text{old}}}(a_t \mid s_t)$ — you need them as constants to compute $r_t$ later.
+4. For $K$ epochs (typically 4–10), and for each minibatch within the epoch:
+
+    - Compute $r_t(\theta) = \exp(\log \pi_\theta(a_t \mid s_t) - \log \pi_{\theta_{\text{old}}}(a_t \mid s_t))$.
+    - Compute $L^{PPO}$ on the minibatch.
+    - One gradient step on $(\theta, \phi)$.
+
+5. Set $\theta_{\text{old}} \leftarrow \theta$, discard the batch, go to 1.
+
+Net effect: where REINFORCE/A2C used a batch for one gradient step, PPO uses it for $K \times (\text{number of minibatches})$ steps — often 40–100× more updates per environment step. That's the sample-efficiency win.
+
+## Practical Notes
+
+- The ratio should be computed as $\exp(\log \pi_\theta - \log \pi_{\theta_{\text{old}}})$ rather than as a division of probabilities. Probabilities can underflow, log-probs don't, and the subtraction is numerically stable.
+- Advantages are essentially always z-scored across the batch before $\mathcal{L}^{CLIP}$ is computed. Otherwise the clip threshold $\epsilon$ is implicitly tied to whatever absolute scale your advantages happen to have, which moves around as training progresses.
+- It's common to log the empirical KL $\mathbb{E}[\mathrm{KL}(\pi_{\theta_{\text{old}}} \| \pi_\theta)]$ during the inner $K$-epoch loop and early-stop if it crosses a threshold (say 0.01–0.02). The clip is a soft constraint that can in principle be circumvented by enough cumulative drift, so the KL early-stop is the safety net.
+- PPO works extremely well across an enormous range of tasks essentially out of the box, which is the main reason it became the default policy gradient algorithm in practice and the backbone of RLHF for language models. The tricky part is that the clip mechanism foundational to the method has no theoretical justification, and much of the algorithm's success comes down to implementation details and other hacks bolted on (see: *Implementation Matters in Deep Policy Gradients *by Engstrom et al.)
