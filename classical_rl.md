@@ -1,4 +1,4 @@
-# Reinforcement Learning
+# Classical Reinforcement Learning
 
 ## REINFORCE
 
@@ -152,7 +152,7 @@ $$\mathbf{E}_{x\sim q}[f(x)]=\mathbf{E}_{x\sim p}\left[\frac{q(x)}{p(x)}f(x)\rig
 
 In the context of policy gradient, this gives us
 
-$$\mathcal{L}(\theta)=\mathbb{E}_{(s,a)\sim \pi_{\theta_\text{old}}}\left[\frac{\pi_\theta(a\mid s)}{\pi_{\theta_\text{old}}(a\mid s)} A^{\pi_{\theta_\text{old}}}(s,a)\right].$$
+$$\mathcal{J}(\theta)=\mathbb{E}_{(s,a)\sim \pi_{\theta_\text{old}}}\left[\frac{\pi_\theta(a\mid s)}{\pi_{\theta_\text{old}}(a\mid s)} A^{\pi_{\theta_\text{old}}}(s,a)\right].$$
 
 The ratio is per-action, not per-trajectory. A strict trajectory-level importance sampling would multiply ratios across every timestep, which has explosive variance. The per-step form is technically biased (it ignores how the policy shift affects the distribution over *future* states), but the bias is small when the two policies are close, which is the regime PPO is going to enforce.
 
@@ -168,7 +168,7 @@ This works but requires solving a constrained optimization with conjugate gradie
 
 PPO replaces the KL constraint with a simpler heuristic just clip $r_t$ so it can't drift too far from 1. The PPO-Clip objective is
 
-$$\mathcal{L}^{CLIP}(\theta) = \mathbb{E}_t\!\left[\min\!\Bigl(r_t(\theta) A_t,\;\; \mathrm{clip}(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon)\, A_t\Bigr)\right],$$
+$$\mathcal{J}^{CLIP}(\theta) = \mathbb{E}_t\!\left[\min\!\Bigl(r_t(\theta) A_t,\;\; \mathrm{clip}(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon)\, A_t\Bigr)\right],$$
 
 with typical $\epsilon = 0.2$.
 
@@ -183,7 +183,7 @@ So the clip caps updates that have already moved the policy in the direction the
 
 The full PPO loss is exactly the actor-critic structure you already have, with $\mathcal{L}^{CLIP}$ replacing the $A \log \pi$ term:
 
-$$\mathcal{L}^{PPO}(\theta, \phi) = -L^{CLIP}(\theta) + c_v L^{VF}(\phi) - c_H H[\pi_\theta],$$
+$$\mathcal{L}^{PPO}(\theta, \phi) = -\mathcal{J}^{CLIP}(\theta) + c_v L^{VF}(\phi) - c_H H[\pi_\theta],$$
 
 with $c_v \approx 0.5$, $c_H \approx 0.01$, $\epsilon \approx 0.2$. The value loss and entropy bonus are unchanged. Sometimes the value loss is itself clipped to prevent large $V_\phi$ updates, but that's a refinement.
 
